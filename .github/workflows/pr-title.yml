@@ -1,0 +1,30 @@
+# Shared PR title check. The release reads the title of the PR that is
+# merged into main to select the version increase. See CONTRIBUTING.md.
+name: PR title
+
+on:
+  workflow_call:
+    inputs:
+      shared-ref:
+        description: Ref of mism-center/.github that has the script. Same as the ref in "uses"
+        type: string
+        default: v1
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: mism-center/.github
+          ref: ${{ inputs.shared-ref }}
+          sparse-checkout: .github/scripts
+
+      # The title goes through env only. Never put it directly into the script.
+      - name: Check PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 .github/scripts/release_version.py check "$PR_TITLE"

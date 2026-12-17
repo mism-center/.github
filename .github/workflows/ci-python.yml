@@ -1,0 +1,41 @@
+# Shared Python checks. The caller gives the commands, because each
+# repository has its own lint and test tools. This file sets the action
+# versions and the check name ("<caller job> / checks") for all repositories.
+name: Python checks
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        type: string
+        default: "3.12"
+      working-directory:
+        type: string
+        default: "."
+      run:
+        description: The install, lint and test commands of the repository
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      # The commands come from the workflow file of the caller, not from user input.
+      - name: Run checks
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        run: ${{ inputs.run }}

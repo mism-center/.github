@@ -1,0 +1,153 @@
+# Shared image job: build, scan, and push only when the rules permit.
+#
+#   Event                               Tag                 Push
+#   push to develop                     develop-<sha7>      yes
+#   PR with the publish-image label     <branch>-<sha7>     yes (not from a fork)
+#   PR without the label                <branch>-<sha7>     no
+#   release (the version input is set)  X.Y.Z and latest    yes
+#   all other events                    <branch>-<sha7>     no
+#
+# The push rule is here and not in the caller. Thus a repository cannot
+# push from a feature branch accidentally.
+name: Image
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Image name without a tag, for example mismplatform/exec-platform
+        required: true
+        type: string
+      context:
+        type: string
+        default: "."
+      dockerfile:
+        description: Path of the Dockerfile. The default is <context>/Dockerfile
+        type: string
+        default: ""
+      version:
+        description: Release version X.Y.Z. Only a release workflow sets this input
+        type: string
+        default: ""
+      scan-blocks:
+        description: Fail on a critical or high vulnerability that has a fix
+        type: boolean
+        default: false
+    secrets:
+      MISM_DOCKER_PUSH_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # All event data goes through env. A branch name is user input.
+      - name: Select commit, tag and push rule
+        id: meta
+        env:
+          IMAGE: ${{ inputs.image }}
+          VERSION: ${{ inputs.version }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'publish-image') }}
+        run: |
+          set -euo pipefail
+          # Lower-case, with "-" for each character that a Docker tag cannot have.
+          clean() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-' | sed 's/^[.-]*//' | cut -c1-100; }
+          push=false
+          if [ -n "$VERSION" ]; then
+            # A release builds the merged commit, not the temporary PR merge.
+            ref="${MERGE_SHA:-$SHA}"; tag="$VERSION"; push=true
+          elif [ "$EVENT" = "pull_request" ]; then
+            # The head commit of the PR, so that the tag names the commit in the image.
+            ref="$HEAD_SHA"; tag="$(clean "$HEAD_REF")-${ref::7}"
+            if [ "$HAS_LABEL" = "true" ] && [ "$HEAD_REPO" = "$REPO" ]; then push=true; fi
+          else
+            ref="$SHA"; tag="$(clean "$REF_NAME")-${ref::7}"
+            if [ "$REF" = "refs/heads/develop" ]; then push=true; fi
+          fi
+          tags="$IMAGE:$tag"
+          if [ -n "$VERSION" ]; then tags="$tags,$IMAGE:latest"; fi
+          {
+            echo "ref=$ref"
+            echo "tag=$tag"
+            echo "tags=$tags"
+            echo "push=$push"
+            echo "cache=$(clean "$IMAGE")"
+          } >> "$GITHUB_OUTPUT"
+          echo "ref=$ref tags=$tags push=$push"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.meta.outputs.ref }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          load: true
+          tags: ${{ inputs.image }}:${{ steps.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.ref }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+          cache-from: type=gha,scope=${{ steps.meta.outputs.cache }}
+          # A release runs on "pull_request: closed". That event cannot write the
+          # cache, and buildx fails the build when the write is refused.
+          cache-to: ${{ inputs.version == '' && format('type=gha,mode=max,scope={0}', steps.meta.outputs.cache) || '' }}
+
+      # Trivy reads .trivyignore from the repository root if the file is there.
+      - name: Scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ inputs.image }}:${{ steps.meta.outputs.tag }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: table
+          exit-code: ${{ inputs.scan-blocks && '1' || '0' }}
+
+      - name: Log in to Docker Hub
+        if: steps.meta.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: mismplatform
+          password: ${{ secrets.MISM_DOCKER_PUSH_TOKEN }}
+
+      # The second build uses the layers of the first build. It only does the push.
+      - name: Push
+        if: steps.meta.outputs.push == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.ref }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+          cache-from: type=gha,scope=${{ steps.meta.outputs.cache }}
+
+      - name: Report
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          PUSH: ${{ steps.meta.outputs.push }}
+        run: |
+          if [ "$PUSH" = "true" ]; then
+            echo "Pushed: $TAGS" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Built and scanned. Not pushed." >> "$GITHUB_STEP_SUMMARY"
+          fi
