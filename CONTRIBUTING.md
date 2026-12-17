@@ -47,14 +47,7 @@ The version is only in the git tag. CI commits nothing to the repository.
 ## Shared workflows
 
 The workflows are in `.github/workflows/` of this repository. A repository calls them at `@v1`.
-
-| Workflow | Function |
-| --- | --- |
-| `ci-python.yml` | Runs the install, lint and test commands of the caller |
-| `image.yml` | Builds, scans and pushes one image |
-| `pr-title.yml` | Examines the PR title |
-| `release-version.yml` | Calculates the next version |
-| `release-tag.yml` | Makes the git tag and the GitHub Release |
+The comment at the top of each file gives its function.
 
 To change a shared workflow, call it from a branch of one repository first
 (`@<branch>` in place of `@v1`). Move the `v1` tag only after that test.
