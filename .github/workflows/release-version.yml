@@ -1,0 +1,45 @@
+# Shared release step 1: calculate the next version from the title of the
+# merged PR and the latest vX.Y.Z tag. The output is empty if the title
+# gives no release. The caller then skips its publish jobs.
+name: Release version
+
+on:
+  workflow_call:
+    inputs:
+      shared-ref:
+        description: Ref of mism-center/.github that has the script. Same as the ref in "uses"
+        type: string
+        default: v1
+    outputs:
+      version:
+        description: X.Y.Z, or empty for no release
+        value: ${{ jobs.version.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      # The full history brings all the tags.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - uses: actions/checkout@v7
+        with:
+          repository: mism-center/.github
+          ref: ${{ inputs.shared-ref }}
+          sparse-checkout: .github/scripts
+          path: .shared
+
+      # The title goes through env only. Never put it directly into the script.
+      - name: Calculate version
+        id: ver
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 .shared/.github/scripts/release_version.py next "$PR_TITLE"
